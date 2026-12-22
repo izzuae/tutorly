@@ -10,7 +10,7 @@ service cloud.firestore {
     function owner(uid) {
       return request.auth != null
         && request.auth.uid == uid
-        && request.auth.token.email.lower() == 'REPLACE_WITH_YOUR_EMAIL';
+        && request.auth.token.email.lower() == 'hafizuliman224@gmail.com';
     }
     function isDemo(id) {
       return id.matches('demo-.*');
