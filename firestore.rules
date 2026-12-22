@@ -1,0 +1,131 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ================================================================
+    // 1) WHO: only YOUR account. Replace the email below with the exact
+    //    email of the user you created in Firebase Authentication.
+    //    Keep the quotes, and write it in all lower-case.
+    // ================================================================
+    function owner(uid) {
+      return request.auth != null
+        && request.auth.uid == uid
+        && request.auth.token.email.lower() == 'REPLACE_WITH_YOUR_EMAIL';
+    }
+    function isDemo(id) {
+      return id.matches('demo-.*');
+    }
+
+    // A completed lesson must have sane numbers: hours ~ minutes/60, fee = hours x rate
+    function completedOk() {
+      let d = request.resource.data;
+      return d.minutes > 0 && d.rate > 0
+        && math.abs(d.hours - d.minutes / 60.0) <= 0.0051
+        && math.abs(d.fee - d.hours * d.rate) <= 0.0051;
+    }
+
+    // ---------------- students ----------------
+    match /tutors/{uid}/students/{id} {
+      allow read: if owner(uid);
+      allow create, update: if owner(uid);
+      allow delete: if owner(uid) && isDemo(id);       // real students are never deleted (BR-14)
+    }
+
+    // ---------------- rates (pricing history: add only) ----------------
+    match /tutors/{uid}/rates/{id} {
+      allow read: if owner(uid);
+      allow create: if owner(uid) && request.resource.data.rate is number && request.resource.data.rate > 0;
+      allow delete: if owner(uid) && isDemo(id);
+    }
+
+    // ---------------- lessons ----------------
+    match /tutors/{uid}/lessons/{id} {
+      allow read: if owner(uid);
+      allow create: if owner(uid)
+        && request.resource.data.get('invoiceId', null) == null
+        && (request.resource.data.status == 'Scheduled' || isDemo(id));
+      allow update: if owner(uid) && (
+        // (a) an unbilled Scheduled lesson may be edited, completed, cancelled or rescheduled
+        ( resource.data.status == 'Scheduled'
+          && resource.data.get('invoiceId', null) == null
+          && request.resource.data.get('invoiceId', null) == null
+          && request.resource.data.status in ['Scheduled', 'Completed', 'Cancelled', 'Rescheduled']
+          && (request.resource.data.status != 'Completed' || completedOk()) )
+        ||
+        // (b) a Completed lesson is frozen: only its invoice link may change
+        ( resource.data.status == 'Completed'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['invoiceId'])
+          && (resource.data.get('invoiceId', null) == null || request.resource.data.get('invoiceId', null) == null) )
+      );
+      allow delete: if owner(uid) && isDemo(id);
+    }
+
+    // ---------------- invoices ----------------
+    function invoiceCreateOk() {
+      let d = request.resource.data;
+      return d.status in ['Draft', 'Issued']
+        && d.paid == 0
+        && d.items.size() > 0
+        && d.subtotal >= 0 && d.total >= 0
+        && math.abs(d.total - (d.subtotal + d.adjustments)) <= 0.0051;
+    }
+    function invoiceUpdateOk() {
+      let old = resource.data;
+      let d = request.resource.data;
+      let changed = d.diff(old).affectedKeys();
+      return old.status != 'Void' && old.status != 'Paid' && (
+        // issue a draft
+        ( old.status == 'Draft' && d.status == 'Issued' && changed.hasOnly(['status', 'issuedAt']) )
+        ||
+        // void an UNPAID draft/issued invoice
+        ( old.status in ['Draft', 'Issued'] && d.status == 'Void' && old.paid == 0
+          && changed.hasOnly(['status', 'voidedAt']) )
+        ||
+        // a payment arrives: only 'paid' and 'status' move, paid goes up, never above the total
+        ( old.status in ['Issued', 'Partially Paid'] && changed.hasOnly(['status', 'paid'])
+          && d.paid > old.paid && d.paid <= old.total + 0.0051
+          && ( (d.status == 'Paid' && math.abs(d.paid - old.total) <= 0.0051)
+            || (d.status == 'Partially Paid' && d.paid < old.total - 0.0051) ) )
+      );
+    }
+    match /tutors/{uid}/invoices/{id} {
+      allow read: if owner(uid);
+      allow create: if owner(uid) && invoiceCreateOk();
+      allow update: if owner(uid) && invoiceUpdateOk();     // items, totals, student can NEVER change after creation
+      allow delete: if owner(uid) && resource.data.studentId.matches('demo-.*');
+    }
+
+    // ---------------- payments (add only) ----------------
+    // A payment can only be created together with a matching increase of the invoice's 'paid'.
+    function paymentOk(uid) {
+      let d = request.resource.data;
+      let inv = /databases/$(database)/documents/tutors/$(uid)/invoices/$(d.invoiceId);
+      return d.amount is number && d.amount > 0
+        && d.studentId == get(inv).data.studentId
+        && get(inv).data.status in ['Issued', 'Partially Paid']
+        && math.abs(getAfter(inv).data.paid - (get(inv).data.paid + d.amount)) <= 0.0051;
+    }
+    match /tutors/{uid}/payments/{id} {
+      allow read: if owner(uid);
+      allow create: if owner(uid) && paymentOk(uid);
+      allow delete: if owner(uid) && resource.data.studentId.matches('demo-.*');
+    }
+
+    // ---------------- settings ----------------
+    // The invoice counter may go up, never down (prevents reusing invoice numbers)
+    match /tutors/{uid}/settings/{id} {
+      allow read: if owner(uid);
+      allow create: if owner(uid) && request.resource.data.get('nextInvoice', 1) >= 1;
+      allow update: if owner(uid)
+        && request.resource.data.get('nextInvoice', 1) >= resource.data.get('nextInvoice', 1);
+    }
+
+    // ---------------- audit log (add only) ----------------
+    match /tutors/{uid}/audit/{id} {
+      allow read: if owner(uid);
+      allow create: if owner(uid) && request.resource.data.keys().hasOnly(['at', 'action', 'detail']);
+    }
+
+    // Anything not listed above is automatically DENIED.
+  }
+}
