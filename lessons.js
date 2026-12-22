@@ -1,5 +1,5 @@
 // lessons.js – Lessons directory + the whole lesson workflow
-import { list, ref, col, db, doc, setDoc, updateDoc, writeBatch, audit } from "./lib.js";
+import { list, ref, col, db, doc, setDoc, updateDoc, deleteDoc, writeBatch, audit } from "./lib.js";
 import { $, esc, money, billHours, billFee, fmtStamp, today, thisMonth, minutesBetween, fmtDate, fmtTime, badge, table, onAct, formModal, toast, rateFor } from "./util.js";
 
 const nowISO = () => new Date().toISOString();
@@ -107,7 +107,7 @@ export function openReschedule(l, done = () => {}) {
 
 // ---------- Lesson details + action buttons ----------
 export function openLessonView(l, done = () => {}) {
-  const acts = l.status === "Scheduled" ? [["edit", "Edit"], ["complete", "Mark completed"], ["resched", "Reschedule"], ["cancel", "Cancel lesson"]] : [];
+  const acts = l.status === "Scheduled" ? [["edit", "Edit"], ["complete", "Mark completed"], ["resched", "Reschedule"], ["cancel", "Cancel lesson"], ["delete", "Delete (entered by mistake)"]] : [];
   formModal({
     title: "Lesson", cancelText: "Close",
     html: `<dl class="kv">
@@ -118,11 +118,16 @@ export function openLessonView(l, done = () => {}) {
       ${l.status === "Completed" ? `<dt>Actual</dt><dd>${fmtTime(l.actualStart)}–${fmtTime(l.actualEnd)} · ${l.hours.toFixed(2)} h</dd><dt>Fee</dt><dd><b>${money(l.fee)}</b></dd>` : ""}
       <dt>Notes</dt><dd>${esc(l.notes || "–")} ${esc(l.completionNotes || "")}</dd>
       <dt>History</dt><dd>Created ${fmtStamp(l.createdAt)}${l.completedAt ? `<br>Completed ${fmtStamp(l.completedAt)}` : ""}${l.rescheduledAt ? `<br>Rescheduled ${fmtStamp(l.rescheduledAt)}` : ""}${l.cancelledAt ? `<br>Cancelled ${fmtStamp(l.cancelledAt)}` : ""}${l.rescheduledFrom ? "<br>Created by rescheduling an earlier lesson" : ""}</dd></dl>
-      <div class="acts">${acts.map(([a, t]) => `<button type="button" class="btn sm ${a === "cancel" ? "warn" : ""}" data-act="${a}">${t}</button>`).join("")}</div>`,
+      <div class="acts">${acts.map(([a, t]) => `<button type="button" class="btn sm ${["cancel", "delete"].includes(a) ? "warn" : ""}" data-act="${a}">${t}</button>`).join("")}</div>`,
     onOpen: (f, close) => onAct(f, {
       edit: () => { close(); openLessonForm(l, {}, done); },
       complete: () => { close(); openComplete(l, done); },
       resched: () => { close(); openReschedule(l, done); },
+      delete: async () => {
+        if (!confirm("Delete this lesson permanently?\nUse Cancel instead if it was a real booking that fell through.")) return;
+        await deleteDoc(ref("lessons", l.id));
+        audit("lesson.delete", l.id); close(); toast("Lesson deleted"); done();
+      },
       cancel: async () => {
         if (!confirm("Cancel this lesson? It will not be billed.")) return;
         await updateDoc(ref("lessons", l.id), { status: "Cancelled", cancelledAt: nowISO() });

@@ -51,7 +51,11 @@ export async function render(el) {
       download(`tutorly-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(out, null, 2), "application/json");
     },
     demo: async () => { await loadDemo(); toast("Demo data loaded"); },
-    undemo: async () => { if (confirm("Remove ALL demo students, lessons, invoices and payments?")) { await removeDemo(); toast("Demo data removed"); } }
+    undemo: async () => {
+      if (!confirm("Remove ALL demo students, lessons, invoices and payments?")) return;
+      const r = await removeDemo();
+      toast(r.failed ? `Removed ${r.removed}; ${r.failed} could not be removed – publish the latest rules, then try again.` : `Demo data removed (${r.removed} items).`);
+    }
   });
 }
 
@@ -71,8 +75,12 @@ async function loadDemo() {
 }
 
 async function removeDemo() {
-  for (const c of ["students", "rates", "lessons", "invoices", "payments"]) {
+  let removed = 0, failed = 0;
+  for (const c of ["lessons", "invoices", "payments", "rates", "students"]) {          // children first, students last
     const items = (await list(c)).filter(x => x.id.startsWith("demo-") || String(x.studentId || "").startsWith("demo-"));
-    for (const x of items) await deleteDoc(ref(c, x.id));
+    for (const x of items) {
+      try { await deleteDoc(ref(c, x.id)); removed++; } catch (e) { failed++; console.warn("could not delete", c, x.id, e); }
+    }
   }
+  return { removed, failed };
 }

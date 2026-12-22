@@ -57,7 +57,12 @@ service cloud.firestore {
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['invoiceId'])
           && (resource.data.get('invoiceId', null) == null || request.resource.data.get('invoiceId', null) == null) )
       );
-      allow delete: if owner(uid) && isDemo(id);
+      // delete: practice data, or a never-held Scheduled lesson entered by mistake (completed/billed lessons can never be deleted)
+      allow delete: if owner(uid) && (
+        isDemo(id)
+        || resource.data.get('studentId', '').matches('demo-.*')
+        || (resource.data.status == 'Scheduled' && resource.data.get('invoiceId', null) == null)
+      );
     }
 
     // ---------------- invoices ----------------
